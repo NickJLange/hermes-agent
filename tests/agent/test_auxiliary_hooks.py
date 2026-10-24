@@ -73,3 +73,34 @@ def test_raising_subscriber_does_not_break_the_auxiliary_call(manager, aux_clien
     response = call_llm(task="compression", messages=[{"role": "user", "content": "summarize"}])
 
     assert response is aux_client.chat.completions.create.return_value
+
+
+def test_post_carries_the_raw_assistant_message_uncut(manager, aux_client):
+    """The sanitized ``response`` cuts strings at 8,000 chars; observers exporting a full compression
+    summary need the provider message itself, as ``pre_auxiliary_call`` already sends raw messages."""
+    summary = "s" * 30_000
+    message = SimpleNamespace(role="assistant", content=summary, tool_calls=None, reasoning="why")
+    aux_client.chat.completions.create.return_value = SimpleNamespace(
+        model="mock-model", choices=[SimpleNamespace(message=message, finish_reason="stop")],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+    )
+    posts = []
+    manager.register_hook("post_auxiliary_call", lambda **kw: posts.append(kw))
+
+    call_llm(task="compression", messages=[{"role": "user", "content": "summarize"}])
+
+    (post,) = posts
+    # Plain data, so it also crosses the plugin-host wire, where a provider object arrives opaque.
+    assert post["assistant_message"] == {"role": "assistant", "content": summary, "tool_calls": None, "reasoning": "why"}
+    assert len(post["response"]["assistant_message"]["content"]) < len(summary)
+
+
+def test_failed_attempt_carries_no_assistant_message(manager, aux_client):
+    aux_client.chat.completions.create.side_effect = RuntimeError("Error code: 400 - bad request")
+    posts = []
+    manager.register_hook("post_auxiliary_call", lambda **kw: posts.append(kw))
+
+    with pytest.raises(RuntimeError):
+        call_llm(task="title_generation", messages=[{"role": "user", "content": "hello"}])
+
+    assert posts and all(post["assistant_message"] is None and post["error"] for post in posts)

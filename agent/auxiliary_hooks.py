@@ -13,6 +13,7 @@ callback is logged and the auxiliary call proceeds untouched.
 from __future__ import annotations
 
 import logging
+import sys
 import time
 from typing import Any, Awaitable, Callable, Dict, Optional
 
@@ -166,7 +167,7 @@ class _AuxCallHooks:
         # there is no usage/finish_reason to report yet; ``streaming`` tells the observer why.
         if error is not None or self.streaming:
             payload.update(finish_reason=None, response_model=None, usage=None, response=None,
-                           assistant_content_chars=0, assistant_tool_call_count=0)
+                           assistant_message=None, assistant_content_chars=0, assistant_tool_call_count=0)
         else:
             message, finish_reason, usage = normalized or (*_first_choice_message(response), _usage_summary(response))
             content = _field(message, "content") if message is not None else None
@@ -175,6 +176,13 @@ class _AuxCallHooks:
                 finish_reason=finish_reason,
                 response_model=_field(response, "model"),
                 usage=usage,
+                # Raw counterpart of ``request_messages`` (and of post_api_request's
+                # ``assistant_message``): the sanitized ``response`` cuts every string at 8,000
+                # chars, so a full compression summary only reaches an observer through this.
+                # Plain data with nothing cut, so it also crosses the plugin-host wire
+                # (``plugins.isolation: host``), where a provider object arrives opaque.
+                assistant_message=None if message is None else _Sanitize._hook_jsonable(
+                    message, max_string=sys.maxsize, max_sequence=sys.maxsize),
                 response=_Sanitize._sanitize_hook_payload({
                     "model": _field(response, "model"),
                     "finish_reason": finish_reason,
