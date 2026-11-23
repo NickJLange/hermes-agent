@@ -104,3 +104,32 @@ def test_failed_attempt_carries_no_assistant_message(manager, aux_client):
         call_llm(task="title_generation", messages=[{"role": "user", "content": "hello"}])
 
     assert posts and all(post["assistant_message"] is None and post["error"] for post in posts)
+
+
+def test_concurrent_auxiliary_calls_under_one_turn_each_reach_the_observer(monkeypatch):
+    """MoA advisors run in parallel under one turn: a still-running observer callback for one
+    attempt must not skip another attempt's (they are different calls, not a duplicate)."""
+    import threading
+
+    from tests.waiting import wait_until
+
+    monkeypatch.setattr("hermes_cli.plugins._resolve_hook_callback_timeout", lambda: 5.0)
+    release, seen = threading.Event(), []
+
+    def observer(**kw):
+        seen.append(kw["api_request_id"])
+        release.wait(5.0)
+
+    mgr = PluginManager()
+    mgr._hooks["pre_auxiliary_call"] = [observer]
+    threads = [threading.Thread(target=mgr.invoke_hook, args=("pre_auxiliary_call",), daemon=True,
+                                kwargs={"aux_task": "moa_reference", "turn_id": "turn-1", "api_request_id": f"aux-{i}"})
+               for i in range(3)]
+    for t in threads:
+        t.start()
+        wait_until(lambda: not t.is_alive() or len(seen) == threads.index(t) + 1, what="observer started")
+    release.set()
+    for t in threads:
+        t.join(5.0)
+
+    assert sorted(seen) == ["aux-0", "aux-1", "aux-2"]
