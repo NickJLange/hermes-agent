@@ -59,6 +59,9 @@ _HOOK_TIMEOUT_BOUNDED_HOOKS: set[str] = {
 _HOOK_CALL_IDENTITY_FIELDS: dict[str, tuple[str, ...]] = {
     "pre_background_review": ("session_id",),
     "pre_command": ("session_key",), "post_compaction": ("session_id",), "on_session_open": ("session_id",),
+    # Auxiliary attempts run concurrently under one turn (MoA advisors) and outside any turn; the
+    # attempts of one logical call share api_request_id but run one after another.
+    "pre_auxiliary_call": ("api_request_id",), "post_auxiliary_call": ("api_request_id",),
 }
 
 # Policy hooks: timeout / still-running must fail closed (block the tool).
